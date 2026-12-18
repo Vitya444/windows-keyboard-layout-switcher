@@ -10,6 +10,8 @@ LayoutSwitch converts selected text between English QWERTY and Russian ЙЦУК�
 
 Change the hotkey in the settings window and click **Сохранить** (Save). Closing the window keeps the app in the system tray. Double-click the icon to open settings or choose **Выход** (Exit) to quit. The app interface is in Russian.
 
+Enable **Запускать вместе с Windows** (Start with Windows) in settings to launch directly into the system tray when you sign in. Look for the **A ↔ Я** icon under the hidden icons arrow if Windows hides it. If you move the executable, open it from its new folder and enable startup again.
+
 LayoutSwitch works in editable fields that support standard **Ctrl + C** and **Ctrl + V**. It inserts plain text, so rich formatting may be lost. Windows Terminal and the classic console are skipped. Elevated windows may block keyboard input sent by the app.
 
 Text is processed locally. The app uses the clipboard to replace the selection, then restores its previous contents. A newer copy action takes precedence.

@@ -3,37 +3,60 @@ using System.Collections.Generic;
 using System.Drawing;
 using System.Globalization;
 using System.IO;
+using System.Security;
 using System.Threading;
 using System.Windows.Forms;
 
 [assembly: System.Reflection.AssemblyTitle("Смена раскладки")]
 [assembly: System.Reflection.AssemblyProduct("Смена раскладки")]
-[assembly: System.Reflection.AssemblyVersion("1.0.0.0")]
+[assembly: System.Reflection.AssemblyVersion("1.1.0.0")]
 
 namespace LayoutSwitch
 {
     internal static class App
     {
         [STAThread]
-        private static void Main()
+        private static void Main(string[] args)
         {
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
+            bool background = Array.Exists(args, arg => arg == Startup.Argument);
             bool first;
+            using (var showSettings = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\LayoutSwitch.Settings.43ca0ebf"))
             using (var instance = new Mutex(true, @"Local\LayoutSwitch.43ca0ebf", out first))
             {
                 if (!first)
                 {
-                    MessageBox.Show("Приложение уже запущено. Настройки доступны по значку в трее.",
-                        SettingsWindow.Title, MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    if (!background)
+                        showSettings.Set();
                     return;
                 }
 
                 string path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                     "LayoutSwitch", "shortcut.txt");
-                using (var window = new SettingsWindow(path))
-                    Application.Run(window);
+                using (Icon icon = LoadIcon())
+                using (var window = new SettingsWindow(path, icon))
+                using (var context = new ApplicationContext())
+                {
+                    window.FormClosed += delegate { context.ExitThread(); };
+                    RegisteredWaitHandle showRequest = ThreadPool.RegisterWaitForSingleObject(showSettings,
+                        delegate { window.RequestOpenSettings(); }, null, Timeout.Infinite, false);
+                    try
+                    {
+                        if (!background)
+                            window.OpenSettings();
+                        Application.Run(context);
+                    }
+                    finally { showRequest.Unregister(null); }
+                }
             }
+        }
+
+        private static Icon LoadIcon()
+        {
+            using (Stream stream = typeof(App).Assembly.GetManifestResourceStream("LayoutSwitch.Icon"))
+            using (var icon = new Icon(stream))
+                return (Icon)icon.Clone();
         }
     }
 
@@ -53,6 +76,7 @@ namespace LayoutSwitch
         private readonly CheckBox win = new CheckBox { Text = "Win", AutoSize = true };
         private readonly ComboBox key = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 96 };
         private readonly Label status = new Label { Dock = DockStyle.Fill, AutoEllipsis = true };
+        private readonly CheckBox startup = new CheckBox { Text = "Запускать вместе с Windows", AutoSize = true };
         private readonly NotifyIcon tray;
         private int activeId;
         private Keys activeKey;
@@ -60,17 +84,17 @@ namespace LayoutSwitch
         private bool replacing;
         private bool exiting;
 
-        internal SettingsWindow(string settingsPath)
+        internal SettingsWindow(string settingsPath, Icon icon)
         {
             this.settingsPath = settingsPath;
             Text = Title;
-            Icon = SystemIcons.Application;
+            Icon = icon;
             Font = SystemFonts.MessageBoxFont;
             AutoScaleMode = AutoScaleMode.Font;
             StartPosition = FormStartPosition.CenterScreen;
             FormBorderStyle = FormBorderStyle.FixedDialog;
             MaximizeBox = false;
-            ClientSize = new Size(464, 272);
+            ClientSize = new Size(464, 307);
 
             key.Items.AddRange(AvailableKeys().ToArray());
             key.AccessibleName = "Клавиша для смены раскладки";
@@ -97,7 +121,7 @@ namespace LayoutSwitch
                 Dock = DockStyle.Fill,
                 Padding = new Padding(16),
                 ColumnCount = 1,
-                RowCount = 7
+                RowCount = 8
             };
             layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             AddRow(layout, 0, 51, Label("Выделите текст и нажмите горячую клавишу.\nАнглийская ↔ русская раскладка."));
@@ -105,8 +129,9 @@ namespace LayoutSwitch
             AddRow(layout, 2, 36, modifiers);
             AddRow(layout, 3, 32, buttons);
             AddRow(layout, 4, 33, status);
-            AddRow(layout, 5, 23, Label("Попробуйте на этом тексте"));
-            AddRow(layout, 6, 28, sample);
+            AddRow(layout, 5, 31, startup);
+            AddRow(layout, 6, 23, Label("Попробуйте на этом тексте"));
+            AddRow(layout, 7, 28, sample);
             Controls.Add(layout);
 
             var menu = new ContextMenuStrip();
@@ -124,6 +149,39 @@ namespace LayoutSwitch
             win.Checked = (savedModifiers & Win) != 0;
             key.SelectedItem = savedKey;
             ApplyShortcut(savedModifiers, savedKey, false);
+
+            try { startup.Checked = Startup.IsEnabled(); }
+            catch (Exception error)
+            {
+                if (!IsStartupError(error))
+                    throw;
+                startup.Enabled = false;
+                Report("Не удалось прочитать настройку автозапуска.");
+            }
+            startup.Click += delegate { SaveStartup(); };
+        }
+
+        private void SaveStartup()
+        {
+            try
+            {
+                Startup.SetEnabled(startup.Checked);
+                status.Text = startup.Checked
+                    ? "Автозапуск включён. Приложение будет ждать в трее."
+                    : "Автозапуск выключен.";
+            }
+            catch (Exception error)
+            {
+                if (!IsStartupError(error))
+                    throw;
+                startup.Checked = !startup.Checked;
+                Report("Не удалось изменить настройку автозапуска.");
+            }
+        }
+
+        private static bool IsStartupError(Exception error)
+        {
+            return error is IOException || error is UnauthorizedAccessException || error is SecurityException;
         }
 
         private static Label Label(string value)
@@ -274,7 +332,13 @@ namespace LayoutSwitch
                 tray.ShowBalloonTip(2200, Title, message, ToolTipIcon.Info);
         }
 
-        private void OpenSettings()
+        internal void RequestOpenSettings()
+        {
+            try { BeginInvoke(new Action(OpenSettings)); }
+            catch (InvalidOperationException) { }
+        }
+
+        internal void OpenSettings()
         {
             Show();
             WindowState = FormWindowState.Normal;
@@ -304,7 +368,7 @@ namespace LayoutSwitch
 
         protected override void Dispose(bool disposing)
         {
-            if (disposing && tray != null)
+            if (disposing && !IsDisposed && tray != null)
             {
                 if (activeId != 0 && IsHandleCreated)
                     WindowsInput.UnregisterHotKey(Handle, activeId);
